@@ -1,0 +1,245 @@
+package mx.edu.itch.agenda.service;
+
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import mx.edu.itch.agenda.client.EspaciosClient;
+import mx.edu.itch.agenda.dto.DisponibilidadResponseDTO;
+import mx.edu.itch.agenda.dto.ReservaRequestDTO;
+import mx.edu.itch.agenda.dto.ReservaResponseDTO;
+import mx.edu.itch.agenda.dto.ReservaVariosDiasRequestDTO;
+import mx.edu.itch.agenda.entity.EstadoReserva;
+import mx.edu.itch.agenda.entity.Reserva;
+import mx.edu.itch.agenda.exception.ConflictoException;
+import mx.edu.itch.agenda.exception.RecursoNoEncontradoException;
+import mx.edu.itch.agenda.exception.ValidacionException;
+import mx.edu.itch.agenda.mapper.ReservaMapper;
+import mx.edu.itch.agenda.repository.ReservaRepository;
+
+/**
+ * Reglas de negocio de las reservas (contrato, seccion 9).
+ * La regla principal: un espacio no se puede reservar dos veces en horarios que se cruzan (Escenario 1).
+ */
+@Service
+public class ReservaService {
+
+    private static final Logger log = LoggerFactory.getLogger(ReservaService.class);
+    private static final DateTimeFormatter HORA = DateTimeFormatter.ofPattern("HH:mm");
+
+    /** Tope de dias en una sola reserva de varios dias (un mes). */
+    private static final int MAX_DIAS = 31;
+
+    private final ReservaRepository reservaRepository;
+    private final ReservaMapper reservaMapper;
+    private final EspaciosClient espaciosClient;
+    private final boolean validarEspacio;
+
+    public ReservaService(ReservaRepository reservaRepository, ReservaMapper reservaMapper,
+            EspaciosClient espaciosClient, @Value("${espacios.validar:true}") boolean validarEspacio) {
+        this.reservaRepository = reservaRepository;
+        this.reservaMapper = reservaMapper;
+        this.espaciosClient = espaciosClient;
+        this.validarEspacio = validarEspacio;
+        if (!validarEspacio) {
+            log.warn("ESPACIOS_VALIDAR=false: no se consulta ms-espacios antes de reservar (solo para pruebas locales)");
+        }
+    }
+
+    /**
+     * POST: reserva un espacio para un evento. Pasos:
+     * 1) revisar horas y fecha, 2) revisar el espacio en ms-espacios,
+     * 3) bloquear las reservas de ese espacio y dia, 4) buscar traslapes, 5) guardar.
+     */
+    @Transactional
+    public ReservaResponseDTO crear(ReservaRequestDTO dto, String authorization) {
+        validarHorario(dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin());
+        revisarEspacio(dto.getEspacioId(), authorization);
+
+        revisarTraslapes(dto.getEspacioId(), dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin(), null);
+        Reserva nueva = reservaMapper.toEntity(dto);
+        nueva.setEstado(EstadoReserva.RESERVADA);
+        return reservaMapper.toResponse(reservaRepository.save(nueva));
+    }
+
+    /**
+     * POST /varios-dias: el mismo espacio y horario en cada dia de fechaInicio a fechaFin.
+     * Se guarda una reserva por dia. Es todo o nada: si algun dia choca, responde 409 con
+     * todos los dias que chocan y no guarda ninguno.
+     */
+    @Transactional
+    public List<ReservaResponseDTO> crearVariosDias(ReservaVariosDiasRequestDTO dto, String authorization) {
+        if (dto.getFechaFin().isBefore(dto.getFechaInicio())) {
+            throw new ValidacionException("fechaFin no puede ser antes que fechaInicio");
+        }
+        long dias = ChronoUnit.DAYS.between(dto.getFechaInicio(), dto.getFechaFin()) + 1;
+        if (dias > MAX_DIAS) {
+            throw new ValidacionException("Se pueden reservar como maximo " + MAX_DIAS + " dias seguidos (pediste " + dias + ")");
+        }
+        validarHorario(dto.getFechaInicio(), dto.getHoraInicio(), dto.getHoraFin());
+        revisarEspacio(dto.getEspacioId(), authorization);
+
+        // Se bloquea y revisa cada dia en orden, juntando todos los choques para avisarlos de una vez
+        List<LocalDate> fechas = dto.getFechaInicio().datesUntil(dto.getFechaFin().plusDays(1)).toList();
+        List<Reserva> conflictos = new ArrayList<>();
+        for (LocalDate fecha : fechas) {
+            reservaRepository.bloquearDia(dto.getEspacioId(), fecha);
+            conflictos.addAll(reservaRepository.buscarConflictos(dto.getEspacioId(), fecha,
+                    dto.getHoraInicio(), dto.getHoraFin(), null));
+        }
+        if (!conflictos.isEmpty()) {
+            long diasOcupados = conflictos.stream().map(Reserva::getFecha).distinct().count();
+            throw new ConflictoException("El espacio ya esta ocupado en " + diasOcupados + " de los " + dias
+                    + " dias; no se guardo ninguna reserva", conflictos.stream().map(this::describirConFecha).toList());
+        }
+
+        List<Reserva> nuevas = fechas.stream().map(fecha -> {
+            Reserva reserva = new Reserva();
+            reserva.setEventoId(dto.getEventoId());
+            reserva.setEspacioId(dto.getEspacioId());
+            reserva.setFecha(fecha);
+            reserva.setHoraInicio(dto.getHoraInicio());
+            reserva.setHoraFin(dto.getHoraFin());
+            reserva.setEstado(EstadoReserva.RESERVADA);
+            return reserva;
+        }).toList();
+        return reservaRepository.saveAll(nuevas).stream().map(reservaMapper::toResponse).toList();
+    }
+
+    /** GET /disponibilidad: solo consulta, no aparta nada. */
+    @Transactional(readOnly = true)
+    public DisponibilidadResponseDTO consultarDisponibilidad(Long espacioId, LocalDate fecha,
+            LocalTime horaInicio, LocalTime horaFin) {
+        if (!horaFin.isAfter(horaInicio)) {
+            throw new ValidacionException("horaFin debe ser mayor que horaInicio");
+        }
+        List<ReservaResponseDTO> conflictos = reservaRepository
+                .buscarConflictos(espacioId, fecha, horaInicio, horaFin, null)
+                .stream().map(reservaMapper::toResponse).toList();
+        return new DisponibilidadResponseDTO(conflictos.isEmpty(), conflictos);
+    }
+
+    @Transactional(readOnly = true)
+    public ReservaResponseDTO buscarPorId(Long id) {
+        return reservaMapper.toResponse(obtener(id));
+    }
+
+    /** Todas las reservas de un evento, incluidas las LIBERADA. Si no tiene, lista vacia (200). */
+    @Transactional(readOnly = true)
+    public List<ReservaResponseDTO> buscarPorEvento(Long eventoId) {
+        return reservaRepository.findByEventoIdOrderByFechaAscHoraInicioAsc(eventoId)
+                .stream().map(reservaMapper::toResponse).toList();
+    }
+
+    /** Ocupacion de un espacio en un dia: solo las RESERVADA, ordenadas por hora. */
+    @Transactional(readOnly = true)
+    public List<ReservaResponseDTO> buscarOcupacion(Long espacioId, LocalDate fecha) {
+        return reservaRepository
+                .findByEspacioIdAndFechaAndEstadoOrderByHoraInicioAsc(espacioId, fecha, EstadoReserva.RESERVADA)
+                .stream().map(reservaMapper::toResponse).toList();
+    }
+
+    /**
+     * PUT: reprogramar (otra fecha u horario) o cambiar de espacio.
+     * El eventoId no cambia, y una reserva LIBERADA ya no se puede mover (409).
+     */
+    @Transactional
+    public ReservaResponseDTO actualizar(Long id, ReservaRequestDTO dto, String authorization) {
+        Reserva reserva = obtener(id);
+        if (reserva.getEstado() == EstadoReserva.LIBERADA) {
+            throw new ConflictoException("La reserva " + id + " ya esta LIBERADA; crea una nueva");
+        }
+        if (!reserva.getEventoId().equals(dto.getEventoId())) {
+            throw new ValidacionException("La reserva " + id + " es del evento " + reserva.getEventoId()
+                    + "; no se puede pasar a otro evento");
+        }
+        validarHorario(dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin());
+        revisarEspacio(dto.getEspacioId(), authorization);
+
+        revisarTraslapes(dto.getEspacioId(), dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin(), id);
+        reservaMapper.copiarHorario(dto, reserva);
+        return reservaMapper.toResponse(reservaRepository.save(reserva));
+    }
+
+    /**
+     * PATCH /liberar: el evento se cancelo y el horario queda libre. La fila no se borra.
+     * Si ya estaba LIBERADA responde igual (asi ms-eventos puede reintentar sin error).
+     */
+    @Transactional
+    public ReservaResponseDTO liberar(Long id) {
+        Reserva reserva = obtener(id);
+        reserva.setEstado(EstadoReserva.LIBERADA);
+        return reservaMapper.toResponse(reservaRepository.save(reserva));
+    }
+
+    /**
+     * PATCH /evento/{eventoId}/liberar: se cancelo un evento de varios dias y se liberan todas sus reservas.
+     * Devuelve todas las reservas del evento, ya LIBERADA. 404 si el evento no tiene reservas.
+     */
+    @Transactional
+    public List<ReservaResponseDTO> liberarPorEvento(Long eventoId) {
+        List<Reserva> reservas = reservaRepository.findByEventoIdOrderByFechaAscHoraInicioAsc(eventoId);
+        if (reservas.isEmpty()) {
+            throw new RecursoNoEncontradoException("El evento " + eventoId + " no tiene reservas");
+        }
+        reservas.forEach(r -> r.setEstado(EstadoReserva.LIBERADA));
+        return reservaRepository.saveAll(reservas).stream().map(reservaMapper::toResponse).toList();
+    }
+
+    private Reserva obtener(Long id) {
+        return reservaRepository.findById(id)
+                .orElseThrow(() -> new RecursoNoEncontradoException("No existe una reserva con id " + id));
+    }
+
+    /** horaFin mayor que horaInicio y la fecha no puede estar en el pasado (400). */
+    private void validarHorario(LocalDate fecha, LocalTime horaInicio, LocalTime horaFin) {
+        if (!horaFin.isAfter(horaInicio)) {
+            throw new ValidacionException("horaFin debe ser mayor que horaInicio");
+        }
+        if (fecha.isBefore(LocalDate.now())) {
+            throw new ValidacionException("La fecha " + fecha + " ya paso; no se puede reservar en el pasado");
+        }
+    }
+
+    private void revisarEspacio(Long espacioId, String authorization) {
+        if (validarEspacio) {
+            espaciosClient.validarParaReservar(espacioId, authorization);
+        }
+    }
+
+    /**
+     * Primero bloquea las reservas de ese espacio y dia (SELECT ... FOR UPDATE): si otra peticion
+     * esta reservando lo mismo, esta espera a que termine. Despues busca las que se cruzan.
+     */
+    private void revisarTraslapes(Long espacioId, LocalDate fecha, LocalTime horaInicio, LocalTime horaFin,
+            Long excluirId) {
+        reservaRepository.bloquearDia(espacioId, fecha);
+
+        List<Reserva> conflictos = reservaRepository.buscarConflictos(espacioId, fecha, horaInicio, horaFin, excluirId);
+        if (!conflictos.isEmpty()) {
+            Reserva primera = conflictos.get(0);
+            String mensaje = "El espacio ya esta reservado de " + primera.getHoraInicio().format(HORA)
+                    + " a " + primera.getHoraFin().format(HORA) + " en esa fecha";
+            List<String> detalles = conflictos.stream()
+                    .map(r -> "Reserva " + r.getId() + " del evento " + r.getEventoId() + ": "
+                            + r.getHoraInicio().format(HORA) + " a " + r.getHoraFin().format(HORA))
+                    .toList();
+            throw new ConflictoException(mensaje, detalles);
+        }
+    }
+
+    /** "2026-11-11: reserva 5 del evento 2, de 10:00 a 12:00" */
+    private String describirConFecha(Reserva r) {
+        return r.getFecha() + ": reserva " + r.getId() + " del evento " + r.getEventoId() + ", de "
+                + r.getHoraInicio().format(HORA) + " a " + r.getHoraFin().format(HORA);
+    }
+}
