@@ -37,6 +37,7 @@ public class ReservaMapper {
         dto.setHoraFin(reserva.getHoraFin());
         dto.setEstado(reserva.getEstado());
         dto.setFechaCreacion(reserva.getFechaCreacion());
+        dto.setCreadaPor(reserva.getCreadaPor());
         return dto;
     }
 }

@@ -49,6 +49,9 @@ public interface ReservaRepository extends JpaRepository<Reserva, Long> {
     // GET /reservas/evento/{eventoId}: todas, incluidas las LIBERADA (ms-eventos lee el estado)
     List<Reserva> findByEventoIdOrderByFechaAscHoraInicioAsc(Long eventoId);
 
+    // GET /reservas/mias?desde=: las que hizo un usuario desde una fecha (RESERVADA y LIBERADA)
+    List<Reserva> findByCreadaPorAndFechaGreaterThanEqualOrderByFechaAscHoraInicioAsc(Long creadaPor, LocalDate desde);
+
     // GET /reservas/espacio/{espacioId}?fecha=: ocupacion del dia (solo las RESERVADA)
     List<Reserva> findByEspacioIdAndFechaAndEstadoOrderByHoraInicioAsc(Long espacioId, LocalDate fecha,
             EstadoReserva estado);

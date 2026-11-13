@@ -15,7 +15,7 @@ import mx.edu.itch.agenda.entity.EstadoReserva;
 /**
  * Lo que devuelve la API de una reserva. ms-eventos lee "id" y "estado" (RESERVADA o LIBERADA).
  */
-@JsonPropertyOrder({ "id", "eventoId", "espacioId", "fecha", "horaInicio", "horaFin", "estado", "fechaCreacion" })
+@JsonPropertyOrder({ "id", "eventoId", "espacioId", "fecha", "horaInicio", "horaFin", "estado", "fechaCreacion", "creadaPor" })
 @Getter
 @Setter
 @NoArgsConstructor
@@ -36,4 +36,7 @@ public class ReservaResponseDTO {
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime fechaCreacion;
+
+    /** usuarioId de quien la hizo (null en reservas viejas). */
+    private Long creadaPor;
 }

@@ -24,7 +24,9 @@ import lombok.Setter;
  * eventoId y espacioId son solo numeros: no hay llave foranea porque esos datos viven en otras bases.
  */
 @Entity
-@Table(name = "reservas", indexes = @Index(name = "idx_reservas_espacio_fecha", columnList = "espacio_id, fecha"))
+@Table(name = "reservas", indexes = {
+        @Index(name = "idx_reservas_espacio_fecha", columnList = "espacio_id, fecha"),
+        @Index(name = "idx_reservas_creada_por", columnList = "creada_por, fecha") })
 @Getter
 @Setter
 @NoArgsConstructor
@@ -55,6 +57,13 @@ public class Reserva {
 
     @Column(name = "fecha_creacion", nullable = false, updatable = false)
     private LocalDateTime fechaCreacion;
+
+    /**
+     * usuarioId (de ms-usuarios, tomado del token) de quien hizo la reserva. Sirve para "Mis reservas".
+     * Puede ser null en las reservas que se hicieron antes de agregar esta columna.
+     */
+    @Column(name = "creada_por", updatable = false)
+    private Long creadaPor;
 
     /** Se ejecuta solo antes del primer INSERT. */
     @PrePersist

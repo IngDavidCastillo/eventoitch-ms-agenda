@@ -8,6 +8,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import mx.edu.itch.agenda.config.UsuarioAutenticado;
 import mx.edu.itch.agenda.dto.DisponibilidadResponseDTO;
 import mx.edu.itch.agenda.dto.ReservaRequestDTO;
 import mx.edu.itch.agenda.dto.ReservaResponseDTO;
@@ -44,8 +46,10 @@ public class ReservaController {
      */
     @PostMapping
     public ResponseEntity<ReservaResponseDTO> crear(@Valid @RequestBody ReservaRequestDTO dto,
-            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(reservaService.crear(dto, authorization));
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @AuthenticationPrincipal UsuarioAutenticado usuario) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(reservaService.crear(dto, authorization, usuario.usuarioId()));
     }
 
     /**
@@ -54,8 +58,20 @@ public class ReservaController {
      */
     @PostMapping("/varios-dias")
     public ResponseEntity<List<ReservaResponseDTO>> crearVariosDias(@Valid @RequestBody ReservaVariosDiasRequestDTO dto,
-            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(reservaService.crearVariosDias(dto, authorization));
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @AuthenticationPrincipal UsuarioAutenticado usuario) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(reservaService.crearVariosDias(dto, authorization, usuario.usuarioId()));
+    }
+
+    /**
+     * Cualquier usuario con sesion: las reservas que hizo el dueno del token, desde una fecha (hoy si no se manda).
+     * /api/v1/reservas/mias?desde=2026-11-12
+     */
+    @GetMapping("/mias")
+    public List<ReservaResponseDTO> mias(@AuthenticationPrincipal UsuarioAutenticado usuario,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate desde) {
+        return reservaService.buscarMias(usuario.usuarioId(), desde);
     }
 
     /** /api/v1/reservas/disponibilidad?espacioId=9&fecha=2026-10-20&horaInicio=10:00&horaFin=12:00 */

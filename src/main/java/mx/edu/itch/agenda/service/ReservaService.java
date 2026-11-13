@@ -2,6 +2,7 @@ package mx.edu.itch.agenda.service;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -35,6 +36,8 @@ public class ReservaService {
 
     private static final Logger log = LoggerFactory.getLogger(ReservaService.class);
     private static final DateTimeFormatter HORA = DateTimeFormatter.ofPattern("HH:mm");
+    /** Zona del campus: "hoy" y "ahora" se calculan con la hora de Mexico, no la del servidor. */
+    private static final ZoneId ZONA = ZoneId.of("America/Mexico_City");
 
     /** Tope de dias en una sola reserva de varios dias (un mes). */
     private static final int MAX_DIAS = 31;
@@ -43,13 +46,17 @@ public class ReservaService {
     private final ReservaMapper reservaMapper;
     private final EspaciosClient espaciosClient;
     private final boolean validarEspacio;
+    /** Minutos libres que deben quedar entre dos reservas del mismo espacio para preparar la sala. */
+    private final int margenMinutos;
 
     public ReservaService(ReservaRepository reservaRepository, ReservaMapper reservaMapper,
-            EspaciosClient espaciosClient, @Value("${espacios.validar:true}") boolean validarEspacio) {
+            EspaciosClient espaciosClient, @Value("${espacios.validar:true}") boolean validarEspacio,
+            @Value("${agenda.margen-minutos:30}") int margenMinutos) {
         this.reservaRepository = reservaRepository;
         this.reservaMapper = reservaMapper;
         this.espaciosClient = espaciosClient;
         this.validarEspacio = validarEspacio;
+        this.margenMinutos = Math.max(0, margenMinutos);
         if (!validarEspacio) {
             log.warn("ESPACIOS_VALIDAR=false: no se consulta ms-espacios antes de reservar (solo para pruebas locales)");
         }
@@ -61,13 +68,14 @@ public class ReservaService {
      * 3) bloquear las reservas de ese espacio y dia, 4) buscar traslapes, 5) guardar.
      */
     @Transactional
-    public ReservaResponseDTO crear(ReservaRequestDTO dto, String authorization) {
+    public ReservaResponseDTO crear(ReservaRequestDTO dto, String authorization, Long usuarioId) {
         validarHorario(dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin());
         revisarEspacio(dto.getEspacioId(), authorization);
 
         revisarTraslapes(dto.getEspacioId(), dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin(), null);
         Reserva nueva = reservaMapper.toEntity(dto);
         nueva.setEstado(EstadoReserva.RESERVADA);
+        nueva.setCreadaPor(usuarioId);
         return reservaMapper.toResponse(reservaRepository.save(nueva));
     }
 
@@ -77,7 +85,7 @@ public class ReservaService {
      * todos los dias que chocan y no guarda ninguno.
      */
     @Transactional
-    public List<ReservaResponseDTO> crearVariosDias(ReservaVariosDiasRequestDTO dto, String authorization) {
+    public List<ReservaResponseDTO> crearVariosDias(ReservaVariosDiasRequestDTO dto, String authorization, Long usuarioId) {
         if (dto.getFechaFin().isBefore(dto.getFechaInicio())) {
             throw new ValidacionException("fechaFin no puede ser antes que fechaInicio");
         }
@@ -94,11 +102,12 @@ public class ReservaService {
         for (LocalDate fecha : fechas) {
             reservaRepository.bloquearDia(dto.getEspacioId(), fecha);
             conflictos.addAll(reservaRepository.buscarConflictos(dto.getEspacioId(), fecha,
-                    dto.getHoraInicio(), dto.getHoraFin(), null));
+                    conMargenAntes(dto.getHoraInicio()), conMargenDespues(dto.getHoraFin()), null));
         }
         if (!conflictos.isEmpty()) {
             long diasOcupados = conflictos.stream().map(Reserva::getFecha).distinct().count();
-            throw new ConflictoException("El espacio ya esta ocupado en " + diasOcupados + " de los " + dias
+            throw new ConflictoException("El espacio ya esta ocupado (o sin los " + margenMinutos
+                    + " min de preparacion) en " + diasOcupados + " de los " + dias
                     + " dias; no se guardo ninguna reserva", conflictos.stream().map(this::describirConFecha).toList());
         }
 
@@ -110,12 +119,16 @@ public class ReservaService {
             reserva.setHoraInicio(dto.getHoraInicio());
             reserva.setHoraFin(dto.getHoraFin());
             reserva.setEstado(EstadoReserva.RESERVADA);
+            reserva.setCreadaPor(usuarioId);
             return reserva;
         }).toList();
         return reservaRepository.saveAll(nuevas).stream().map(reservaMapper::toResponse).toList();
     }
 
-    /** GET /disponibilidad: solo consulta, no aparta nada. */
+    /**
+     * GET /disponibilidad: solo consulta, no aparta nada. Tambien cuenta como conflicto una reserva
+     * que no deja los minutos de preparacion (margenMinutos) antes o despues.
+     */
     @Transactional(readOnly = true)
     public DisponibilidadResponseDTO consultarDisponibilidad(Long espacioId, LocalDate fecha,
             LocalTime horaInicio, LocalTime horaFin) {
@@ -123,9 +136,9 @@ public class ReservaService {
             throw new ValidacionException("horaFin debe ser mayor que horaInicio");
         }
         List<ReservaResponseDTO> conflictos = reservaRepository
-                .buscarConflictos(espacioId, fecha, horaInicio, horaFin, null)
+                .buscarConflictos(espacioId, fecha, conMargenAntes(horaInicio), conMargenDespues(horaFin), null)
                 .stream().map(reservaMapper::toResponse).toList();
-        return new DisponibilidadResponseDTO(conflictos.isEmpty(), conflictos);
+        return new DisponibilidadResponseDTO(conflictos.isEmpty(), conflictos, margenMinutos);
     }
 
     @Transactional(readOnly = true)
@@ -137,6 +150,17 @@ public class ReservaService {
     @Transactional(readOnly = true)
     public List<ReservaResponseDTO> buscarPorEvento(Long eventoId) {
         return reservaRepository.findByEventoIdOrderByFechaAscHoraInicioAsc(eventoId)
+                .stream().map(reservaMapper::toResponse).toList();
+    }
+
+    /**
+     * GET /mias: las reservas que hizo este usuario desde una fecha (por defecto hoy), RESERVADA y LIBERADA,
+     * ordenadas por fecha y hora. Las reservas viejas sin creadaPor no salen aqui.
+     */
+    @Transactional(readOnly = true)
+    public List<ReservaResponseDTO> buscarMias(Long usuarioId, LocalDate desde) {
+        LocalDate inicio = desde != null ? desde : LocalDate.now(ZONA);
+        return reservaRepository.findByCreadaPorAndFechaGreaterThanEqualOrderByFechaAscHoraInicioAsc(usuarioId, inicio)
                 .stream().map(reservaMapper::toResponse).toList();
     }
 
@@ -200,13 +224,22 @@ public class ReservaService {
                 .orElseThrow(() -> new RecursoNoEncontradoException("No existe una reserva con id " + id));
     }
 
-    /** horaFin mayor que horaInicio y la fecha no puede estar en el pasado (400). */
+    /**
+     * horaFin mayor que horaInicio, la fecha no puede estar en el pasado y, si es hoy,
+     * la hora de inicio no puede haber pasado ya (400). Se usa la hora de Chilpancingo.
+     */
     private void validarHorario(LocalDate fecha, LocalTime horaInicio, LocalTime horaFin) {
         if (!horaFin.isAfter(horaInicio)) {
             throw new ValidacionException("horaFin debe ser mayor que horaInicio");
         }
-        if (fecha.isBefore(LocalDate.now())) {
+        LocalDate hoy = LocalDate.now(ZONA);
+        if (fecha.isBefore(hoy)) {
             throw new ValidacionException("La fecha " + fecha + " ya paso; no se puede reservar en el pasado");
+        }
+        LocalTime ahora = LocalTime.now(ZONA);
+        if (fecha.isEqual(hoy) && !horaInicio.isAfter(ahora)) {
+            throw new ValidacionException("La hora de inicio " + horaInicio.format(HORA) + " de hoy ya paso (son las "
+                    + ahora.format(HORA) + "); elige una hora mas tarde u otro dia");
         }
     }
 
@@ -224,17 +257,45 @@ public class ReservaService {
             Long excluirId) {
         reservaRepository.bloquearDia(espacioId, fecha);
 
-        List<Reserva> conflictos = reservaRepository.buscarConflictos(espacioId, fecha, horaInicio, horaFin, excluirId);
+        List<Reserva> conflictos = reservaRepository.buscarConflictos(espacioId, fecha,
+                conMargenAntes(horaInicio), conMargenDespues(horaFin), excluirId);
         if (!conflictos.isEmpty()) {
-            Reserva primera = conflictos.get(0);
-            String mensaje = "El espacio ya esta reservado de " + primera.getHoraInicio().format(HORA)
-                    + " a " + primera.getHoraFin().format(HORA) + " en esa fecha";
+            Reserva primera = conflictos.stream()
+                    .filter(r -> r.getHoraInicio().isBefore(horaFin) && r.getHoraFin().isAfter(horaInicio))
+                    .findFirst().orElse(conflictos.get(0));
+            String mensaje;
+            if (primera.getHoraInicio().isBefore(horaFin) && primera.getHoraFin().isAfter(horaInicio)) {
+                mensaje = "El espacio ya esta reservado de " + primera.getHoraInicio().format(HORA)
+                        + " a " + primera.getHoraFin().format(HORA) + " en esa fecha";
+            } else if (!primera.getHoraFin().isAfter(horaInicio)) {
+                // La otra reserva termina antes, pero no deja el tiempo de preparacion
+                mensaje = "Entre reservas del mismo espacio se dejan " + margenMinutos
+                        + " min para preparar la sala: hay una que termina a las " + primera.getHoraFin().format(HORA)
+                        + ", puedes empezar desde las " + primera.getHoraFin().plusMinutes(margenMinutos).format(HORA);
+            } else {
+                // La otra reserva empieza despues, pero muy pegada
+                mensaje = "Entre reservas del mismo espacio se dejan " + margenMinutos
+                        + " min para preparar la sala: hay una que empieza a las " + primera.getHoraInicio().format(HORA)
+                        + ", la tuya debe terminar a mas tardar a las "
+                        + primera.getHoraInicio().minusMinutes(margenMinutos).format(HORA);
+            }
             List<String> detalles = conflictos.stream()
                     .map(r -> "Reserva " + r.getId() + " del evento " + r.getEventoId() + ": "
                             + r.getHoraInicio().format(HORA) + " a " + r.getHoraFin().format(HORA))
                     .toList();
             throw new ConflictoException(mensaje, detalles);
         }
+    }
+
+    /** Inicio menos el margen, sin pasar de las 00:00 (para no dar la vuelta al dia anterior). */
+    private LocalTime conMargenAntes(LocalTime horaInicio) {
+        return horaInicio.toSecondOfDay() < margenMinutos * 60 ? LocalTime.MIN : horaInicio.minusMinutes(margenMinutos);
+    }
+
+    /** Fin mas el margen, sin pasar de las 23:59:59 (para no dar la vuelta al dia siguiente). */
+    private LocalTime conMargenDespues(LocalTime horaFin) {
+        return LocalTime.MAX.toSecondOfDay() - horaFin.toSecondOfDay() < margenMinutos * 60
+                ? LocalTime.MAX : horaFin.plusMinutes(margenMinutos);
     }
 
     /** "2026-11-11: reserva 5 del evento 2, de 10:00 a 12:00" */
