@@ -98,7 +98,7 @@ Ejemplo de varios días:
 
 ## Pruebas
 
-- **Unitarias:** `mvnw test` (aviso a ms-asistencia: service y cliente con un ms-asistencia falso).
+- **Unitarias:** `mvnw test`. Incluye la **regla de traslape y el margen de preparación** con la tabla de la sección 9 del contrato, usando la consulta real sobre una base H2 en memoria (solo existe durante la prueba, no toca MySQL), y el aviso a ms-asistencia (service y cliente con un ms-asistencia falso).
 - **Postman:** `postman/EventoITCH - ms-agenda.postman_collection.json`. Impórtala, escribe la contraseña del ADMIN en la variable `password` (columna *Current value*) y corre la colección completa con **Run collection**.
 
 ## URL pública
