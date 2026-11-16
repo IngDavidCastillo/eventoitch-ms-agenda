@@ -1,7 +1,8 @@
 # ms-agenda
 
-Microservicio de EventoITCH que reserva un espacio para un evento en una fecha y horario. Rechaza con **409** cualquier reserva que se cruce con otra del mismo espacio (Escenario 1) y libera el horario cuando el evento se cancela (Escenario 4). Lo consume **ms-eventos** y consulta a **ms-espacios**.
+Microservicio de EventoITCH que reserva un espacio para un evento en una fecha y horario. Rechaza con **409** cualquier reserva que se cruce con otra del mismo espacio (Escenario 1) y libera el horario cuando el evento se cancela (Escenario 4). Lo consume **ms-eventos**, consulta a **ms-espacios**, valida la sesión con **ms-autenticacion** y avisa a **ms-asistencia** cuando cambian los días de un evento.
 
+- Java 21 · Spring Boot · Spring Data JPA · MySQL 8 · Spring Security + JWT · Lombok
 - Puerto local: **8086**
 - Base de datos: `db_agenda` (MySQL 8), tabla `reservas`
 - Despliegue: Docker (Render)
@@ -17,16 +18,19 @@ spring.datasource.password=TU_PASSWORD
 jwt.secret=LA_MISMA_LLAVE_QUE_MS_AUTENTICACION
 # Si ms-espacios no está corriendo, para probar:
 # espacios.validar=false
+# Si ms-asistencia no está corriendo, para no esperar su respuesta:
+# asistencia.avisar=false
 ```
 
-2. Ejecuta `MsAgendaApplication` desde Eclipse (o `mvnw spring-boot:run`).
-3. Pide un token en ms-autenticacion (`POST http://localhost:8082/api/v1/auth/login`) con un usuario ORGANIZADOR o ADMINISTRADOR.
+2. Arranca `ms-usuarios` y `ms-autenticacion` (ms-agenda le pregunta a ms-autenticacion si la sesión sigue activa).
+3. Ejecuta `MsAgendaApplication` desde Eclipse (o `mvnw spring-boot:run`).
+4. Pide un token en ms-autenticacion (`POST http://localhost:8082/api/v1/auth/login`) con un usuario ORGANIZADOR o ADMINISTRADOR.
 
 Con Docker:
 
 ```bash
 docker build -t ms-agenda .
-docker run -p 8086:8086 -e DB_URL=... -e DB_USERNAME=... -e DB_PASSWORD=... -e JWT_SECRET=... -e ESPACIOS_URL=... ms-agenda
+docker run -p 8086:8086 -e DB_URL=... -e DB_USERNAME=... -e DB_PASSWORD=... -e JWT_SECRET=... -e AUTH_URL=... -e EUREKA_ENABLED=true -e EUREKA_URL=... ms-agenda
 ```
 
 ## Variables de entorno
@@ -37,8 +41,13 @@ docker run -p 8086:8086 -e DB_URL=... -e DB_USERNAME=... -e DB_PASSWORD=... -e J
 | `DB_URL` | `jdbc:mysql://host:3306/db_agenda` | Base de datos |
 | `DB_USERNAME` / `DB_PASSWORD` | (secreto) | Usuario de MySQL |
 | `JWT_SECRET` | (secreto, 32+ caracteres) | La misma llave de todo el equipo |
-| `ESPACIOS_URL` | `http://localhost:8085` | URL de ms-espacios (Roberta) |
+| `AUTH_URL` | `http://localhost:8082` | URL de ms-autenticacion (para `/validar`) |
+| `AUTH_VALIDAR_SESION` | `true` | `false` solo revisa firma y expiración del token |
+| `ESPACIOS_SERVICIO` | `ms-espacios` | Nombre de ms-espacios (Roberta) en Eureka |
 | `ESPACIOS_VALIDAR` | `true` | `false` solo para probar sin ms-espacios |
+| `ASISTENCIA_SERVICIO` | `ms-asistencia` | Nombre de ms-asistencia (Andrea) en Eureka |
+| `ASISTENCIA_AVISAR` | `true` | `false` no le avisa a ms-asistencia al liberar o mover |
+| `AGENDA_MARGEN_MINUTOS` | `30` | Minutos libres entre reservas del mismo espacio (`0` lo apaga) |
 | `CORS_ORIGENES` | `http://localhost:5173` | Frontends permitidos |
 | `EUREKA_ENABLED` / `EUREKA_URL` | `false` | Registro en Eureka |
 
@@ -46,13 +55,16 @@ docker run -p 8086:8086 -e DB_URL=... -e DB_USERNAME=... -e DB_PASSWORD=... -e J
 
 | Método | Ruta | Quién puede | Respuesta |
 | --- | --- | --- | --- |
-| POST | `/api/v1/reservas` | ORGANIZADOR, ADMINISTRADOR | 201; 400; 404 (espacio no existe o dado de baja); 409 (traslape o MANTENIMIENTO); 503 (ms-espacios caído) |
-| GET | `/api/v1/reservas/disponibilidad?espacioId=&fecha=&horaInicio=&horaFin=` | Autenticado | 200 con `disponible` y `conflictos` |
+| POST | `/api/v1/reservas` | ORGANIZADOR, ADMINISTRADOR | 201; 400; 404 (espacio no existe o dado de baja); 409 (traslape, margen o MANTENIMIENTO); 503 (ms-espacios caído) |
+| POST | `/api/v1/reservas/varios-dias` | ORGANIZADOR, ADMINISTRADOR | 201 + una reserva por día; 400; 409 (todo o nada) |
+| GET | `/api/v1/reservas/disponibilidad?espacioId=&fecha=&horaInicio=&horaFin=` | Autenticado | 200 con `disponible`, `conflictos` y `margenMinutos` |
+| GET | `/api/v1/reservas/mias?desde=` | Autenticado | 200 + las reservas que hizo el usuario del token |
 | GET | `/api/v1/reservas/{id}` | Autenticado | 200 o 404 |
 | GET | `/api/v1/reservas/evento/{eventoId}` | Autenticado | 200 + lista (vacía si no tiene) |
 | GET | `/api/v1/reservas/espacio/{espacioId}?fecha=` | Autenticado | 200 + reservas RESERVADA del día |
-| PUT | `/api/v1/reservas/{id}` | ORGANIZADOR, ADMINISTRADOR | 200; 400; 404; 409 (traslape o reserva LIBERADA) |
-| PATCH | `/api/v1/reservas/{id}/liberar` | ORGANIZADOR, ADMINISTRADOR | 200 (si ya estaba LIBERADA, también 200) |
+| PUT | `/api/v1/reservas/{id}` | ORGANIZADOR, ADMINISTRADOR | 200 (+ `asistenciaActualizada` si cambió la fecha); 400; 404; 409 (traslape o reserva LIBERADA) |
+| PATCH | `/api/v1/reservas/{id}/liberar` | ORGANIZADOR, ADMINISTRADOR | 200 + `asistenciaActualizada` (si ya estaba LIBERADA, también 200) |
+| PATCH | `/api/v1/reservas/evento/{eventoId}/liberar` | ORGANIZADOR, ADMINISTRADOR | 200 + lista (cada una con `asistenciaActualizada`), o 404 si el evento no tiene reservas |
 
 Ejemplo de reserva:
 
@@ -63,15 +75,31 @@ Ejemplo de reserva:
 Respuesta 201:
 
 ```json
-{ "id": 1, "eventoId": 3, "espacioId": 9, "fecha": "2026-10-30", "horaInicio": "10:00", "horaFin": "12:00", "estado": "RESERVADA", "fechaCreacion": "2026-10-24T10:15:30" }
+{ "id": 1, "eventoId": 3, "espacioId": 9, "fecha": "2026-10-30", "horaInicio": "10:00", "horaFin": "12:00", "estado": "RESERVADA", "fechaCreacion": "2026-10-24T10:15:30", "creadaPor": 5 }
+```
+
+Ejemplo de varios días:
+
+```json
+{ "eventoId": 4, "espacioId": 10, "fechaInicio": "2026-11-10", "fechaFin": "2026-11-12", "horaInicio": "10:00", "horaFin": "12:00" }
 ```
 
 ## Reglas
 
-- Dos reservas chocan si son del mismo espacio y fecha, ambas `RESERVADA`, y `nuevaInicio < existenteFin` y `nuevaFin > existenteInicio`. Una que empieza justo cuando otra termina sí se permite.
-- `horaFin` debe ser mayor que `horaInicio` y la fecha no puede estar en el pasado (400).
-- Antes de reservar se bloquean (`SELECT ... FOR UPDATE`) las reservas de ese espacio y día, para que dos peticiones al mismo tiempo no creen una doble reserva.
-- Liberar no borra la fila: cambia `estado` a `LIBERADA` y el horario queda libre.
+- Dos reservas chocan si son del mismo espacio y fecha, ambas `RESERVADA`, y `nuevaInicio < existenteFin` y `nuevaFin > existenteInicio`.
+- **Margen de preparación:** entre dos reservas del mismo espacio y día deben quedar 30 minutos libres (`AGENDA_MARGEN_MINUTOS`). Una de 12:00 después de otra que termina a las 12:00 responde 409 y el mensaje dice desde qué hora sí se puede.
+- `horaFin` debe ser mayor que `horaInicio`, la fecha no puede estar en el pasado y, si es hoy, la hora de inicio no puede haber pasado (400). Se usa la hora de `America/Mexico_City`.
+- Antes de reservar se consulta a ms-espacios (por Eureka): si no existe o está dado de baja → 404; si está en `MANTENIMIENTO` → 409; si no responde → 503.
+- Antes de revisar el traslape se bloquean (`SELECT ... FOR UPDATE`) las reservas de ese espacio y día, para que dos peticiones al mismo tiempo no creen una doble reserva.
+- **Varios días:** una reserva por día de `fechaInicio` a `fechaFin` (máximo 31). Si algún día choca, no se guarda ninguna y el 409 lista cada día en conflicto.
+- Liberar no borra la fila: cambia `estado` a `LIBERADA` y el horario queda libre. Una reserva LIBERADA ya no se puede mover (409).
+- **Sesión:** cada petición pregunta a ms-autenticacion (`/validar`) si la sesión sigue activa; un token cerrado (logout o inactividad) recibe 401.
+- **Aviso a ms-asistencia:** al liberar un día, cancelar todo el evento o mover una reserva de fecha, se le manda `PATCH /api/v1/asistencias/evento/{eventoId}/dias` con los días que siguen vigentes, `{ "vigentes": ["2026-11-10", "2026-11-12"] }` (o `[]` si se canceló todo), reenviando el token. Primero se guarda el cambio y después se avisa: si ms-asistencia no responde, la reserva queda igual y la respuesta trae `asistenciaActualizada: false`.
+
+## Pruebas
+
+- **Unitarias:** `mvnw test` (aviso a ms-asistencia: service y cliente con un ms-asistencia falso).
+- **Postman:** `postman/EventoITCH - ms-agenda.postman_collection.json`. Impórtala, escribe la contraseña del ADMIN en la variable `password` (columna *Current value*) y corre la colección completa con **Run collection**.
 
 ## URL pública
 
