@@ -50,6 +50,7 @@ docker run -p 8086:8086 -e DB_URL=... -e DB_USERNAME=... -e DB_PASSWORD=... -e J
 | `AGENDA_MARGEN_MINUTOS` | `30` | Minutos libres entre reservas del mismo espacio (`0` lo apaga) |
 | `CORS_ORIGENES` | `http://localhost:5173` | Frontends permitidos |
 | `EUREKA_ENABLED` / `EUREKA_URL` | `false` | Registro en Eureka |
+| `EUREKA_PREFER_IP` | `true` | Registrarse en Eureka con la IP (se elige sola la de Wi-Fi o Ethernet; se ignoran VirtualBox, Hyper-V, WSL, Bluetooth). En la nube `false` |
 
 ## Endpoints
 
