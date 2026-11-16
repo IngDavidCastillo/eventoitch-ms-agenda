@@ -83,6 +83,12 @@
 			<version>0.12.6</version>
 			<scope>runtime</scope>
 		</dependency>
+		<!-- Swagger: pagina /swagger-ui.html con todas las rutas y DTOs (springdoc-openapi para Spring Boot 4) -->
+		<dependency>
+			<groupId>org.springdoc</groupId>
+			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+			<version>3.2.0</version>
+		</dependency>
 		<!-- Base en memoria SOLO para las pruebas del traslape (no se usa al correr el servicio) -->
 		<dependency>
 			<groupId>com.h2database</groupId>
