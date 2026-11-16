@@ -49,6 +49,8 @@ public class SecurityConfig {
                 .accessDeniedHandler(sinPermiso()))
             .authorizeHttpRequests(auth -> auth
                 // Publico
+                // Swagger (documentacion de la API): publico; se apaga con SWAGGER_HABILITADO=false
+                .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs", "/v3/api-docs/**").permitAll()
                 .requestMatchers("/actuator/health", "/actuator/health/**", "/error").permitAll()
                 // Reservar, reprogramar y liberar: ORGANIZADOR o ADMINISTRADOR (lo llama ms-eventos)
                 .requestMatchers(HttpMethod.POST, "/api/v1/reservas", "/api/v1/reservas/varios-dias")

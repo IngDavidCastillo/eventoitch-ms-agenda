@@ -96,6 +96,10 @@ Ejemplo de varios días:
 - **Sesión:** cada petición pregunta a ms-autenticacion (`/validar`) si la sesión sigue activa; un token cerrado (logout o inactividad) recibe 401.
 - **Aviso a ms-asistencia:** al liberar un día, cancelar todo el evento o mover una reserva de fecha, se le manda `PATCH /api/v1/asistencias/evento/{eventoId}/dias` con los días que siguen vigentes, `{ "vigentes": ["2026-11-10", "2026-11-12"] }` (o `[]` si se canceló todo), reenviando el token. Primero se guarda el cambio y después se avisa: si ms-asistencia no responde, la reserva queda igual y la respuesta trae `asistenciaActualizada: false`.
 
+## Documentación (Swagger)
+
+Con el servicio corriendo, abre **http://localhost:8086/swagger-ui.html**: ahí están todas las rutas, los DTOs y los códigos de respuesta. Para probar una ruta protegida, da clic en **Authorize** y pega el token de `POST /api/v1/auth/login` (sin la palabra `Bearer`). El JSON de la API está en `/v3/api-docs`. `SWAGGER_HABILITADO=false` lo apaga.
+
 ## Pruebas
 
 - **Unitarias:** `mvnw test`. Incluye la **regla de traslape y el margen de preparación** con la tabla de la sección 9 del contrato, usando la consulta real sobre una base H2 en memoria (solo existe durante la prueba, no toca MySQL), y el aviso a ms-asistencia (service y cliente con un ms-asistencia falso).
