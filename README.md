@@ -9,6 +9,8 @@ Microservicio de EventoITCH que reserva un espacio para un evento en una fecha y
 
 ## Cómo correrlo local
 
+> **Llaves:** el micro no arranca si `JWT_SECRET` es débil (menos de 32 caracteres, muy repetitiva o un texto de ejemplo como el de arriba). Genera una al azar en PowerShell con `[Convert]::ToBase64String((1..48 | % { Get-Random -Max 256 }))`.
+
 1. Crea `src/main/resources/application-local.properties` (está en `.gitignore`, no se sube):
 
 ```properties
