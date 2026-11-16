@@ -108,15 +108,20 @@ public class ReservaController {
         return reservaService.actualizar(id, dto, authorization);
     }
 
-    /** ORGANIZADOR o ADMINISTRADOR: el evento se cancelo y el horario queda libre. */
+    /**
+     * ORGANIZADOR o ADMINISTRADOR: el evento se cancelo y el horario queda libre.
+     * El header Authorization se reenvia a ms-asistencia para avisarle los dias que quedan.
+     */
     @PatchMapping("/{id}/liberar")
-    public ReservaResponseDTO liberar(@PathVariable Long id) {
-        return reservaService.liberar(id);
+    public ReservaResponseDTO liberar(@PathVariable Long id,
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization) {
+        return reservaService.liberar(id, authorization);
     }
 
     /** ORGANIZADOR o ADMINISTRADOR: libera todas las reservas de un evento (por ejemplo, las de varios dias). */
     @PatchMapping("/evento/{eventoId}/liberar")
-    public List<ReservaResponseDTO> liberarPorEvento(@PathVariable Long eventoId) {
-        return reservaService.liberarPorEvento(eventoId);
+    public List<ReservaResponseDTO> liberarPorEvento(@PathVariable Long eventoId,
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization) {
+        return reservaService.liberarPorEvento(eventoId, authorization);
     }
 }

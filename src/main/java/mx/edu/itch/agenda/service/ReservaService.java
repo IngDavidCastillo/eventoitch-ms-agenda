@@ -13,8 +13,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import mx.edu.itch.agenda.client.AsistenciaClient;
 import mx.edu.itch.agenda.client.EspaciosClient;
+import mx.edu.itch.agenda.dto.AsistenciaDiasRequestDTO;
 import mx.edu.itch.agenda.dto.DisponibilidadResponseDTO;
 import mx.edu.itch.agenda.dto.ReservaRequestDTO;
 import mx.edu.itch.agenda.dto.ReservaResponseDTO;
@@ -45,16 +48,22 @@ public class ReservaService {
     private final ReservaRepository reservaRepository;
     private final ReservaMapper reservaMapper;
     private final EspaciosClient espaciosClient;
+    private final AsistenciaClient asistenciaClient;
+    /** Para guardar primero y avisar a ms-asistencia despues (ver liberar y actualizar). */
+    private final TransactionTemplate transaccion;
     private final boolean validarEspacio;
     /** Minutos libres que deben quedar entre dos reservas del mismo espacio para preparar la sala. */
     private final int margenMinutos;
 
     public ReservaService(ReservaRepository reservaRepository, ReservaMapper reservaMapper,
-            EspaciosClient espaciosClient, @Value("${espacios.validar:true}") boolean validarEspacio,
+            EspaciosClient espaciosClient, AsistenciaClient asistenciaClient, TransactionTemplate transaccion,
+            @Value("${espacios.validar:true}") boolean validarEspacio,
             @Value("${agenda.margen-minutos:30}") int margenMinutos) {
         this.reservaRepository = reservaRepository;
         this.reservaMapper = reservaMapper;
         this.espaciosClient = espaciosClient;
+        this.asistenciaClient = asistenciaClient;
+        this.transaccion = transaccion;
         this.validarEspacio = validarEspacio;
         this.margenMinutos = Math.max(0, margenMinutos);
         if (!validarEspacio) {
@@ -172,51 +181,101 @@ public class ReservaService {
                 .stream().map(reservaMapper::toResponse).toList();
     }
 
+    /*
+     * Liberar y mover avisan a ms-asistencia (contrato, seccion 9, "Aviso a ms-asistencia").
+     * Por eso no usan @Transactional en el metodo: primero se guarda el cambio en una transaccion
+     * (transaccion.execute) y, ya guardado y con los candados de la base soltados, se llama a ms-asistencia.
+     * Asi, si ms-asistencia tarda o falla, no se queda bloqueada la agenda y el cambio no se pierde.
+     */
+
     /**
      * PUT: reprogramar (otra fecha u horario) o cambiar de espacio.
      * El eventoId no cambia, y una reserva LIBERADA ya no se puede mover (409).
+     * Si cambio la FECHA, se le avisa a ms-asistencia (cambiar solo la hora o el espacio no cambia los dias).
      */
-    @Transactional
     public ReservaResponseDTO actualizar(Long id, ReservaRequestDTO dto, String authorization) {
-        Reserva reserva = obtener(id);
-        if (reserva.getEstado() == EstadoReserva.LIBERADA) {
-            throw new ConflictoException("La reserva " + id + " ya esta LIBERADA; crea una nueva");
-        }
-        if (!reserva.getEventoId().equals(dto.getEventoId())) {
-            throw new ValidacionException("La reserva " + id + " es del evento " + reserva.getEventoId()
-                    + "; no se puede pasar a otro evento");
-        }
-        validarHorario(dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin());
-        revisarEspacio(dto.getEspacioId(), authorization);
+        Cambio<ReservaResponseDTO> cambio = transaccion.execute(estado -> {
+            Reserva reserva = obtener(id);
+            if (reserva.getEstado() == EstadoReserva.LIBERADA) {
+                throw new ConflictoException("La reserva " + id + " ya esta LIBERADA; crea una nueva");
+            }
+            if (!reserva.getEventoId().equals(dto.getEventoId())) {
+                throw new ValidacionException("La reserva " + id + " es del evento " + reserva.getEventoId()
+                        + "; no se puede pasar a otro evento");
+            }
+            validarHorario(dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin());
+            revisarEspacio(dto.getEspacioId(), authorization);
 
-        revisarTraslapes(dto.getEspacioId(), dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin(), id);
-        reservaMapper.copiarHorario(dto, reserva);
-        return reservaMapper.toResponse(reservaRepository.save(reserva));
+            revisarTraslapes(dto.getEspacioId(), dto.getFecha(), dto.getHoraInicio(), dto.getHoraFin(), id);
+            boolean cambioFecha = !reserva.getFecha().equals(dto.getFecha());
+            reservaMapper.copiarHorario(dto, reserva);
+            ReservaResponseDTO respuesta = reservaMapper.toResponse(reservaRepository.save(reserva));
+            return new Cambio<>(respuesta, reserva.getEventoId(), cambioFecha ? diasVigentes(reserva.getEventoId()) : null);
+        });
+        Boolean avisado = avisarAsistencia(cambio, authorization);
+        cambio.respuesta().setAsistenciaActualizada(avisado);
+        return cambio.respuesta();
     }
 
     /**
      * PATCH /liberar: el evento se cancelo y el horario queda libre. La fila no se borra.
-     * Si ya estaba LIBERADA responde igual (asi ms-eventos puede reintentar sin error).
+     * Si ya estaba LIBERADA responde igual (asi ms-eventos puede reintentar sin error) y no se avisa otra vez.
      */
-    @Transactional
-    public ReservaResponseDTO liberar(Long id) {
-        Reserva reserva = obtener(id);
-        reserva.setEstado(EstadoReserva.LIBERADA);
-        return reservaMapper.toResponse(reservaRepository.save(reserva));
+    public ReservaResponseDTO liberar(Long id, String authorization) {
+        Cambio<ReservaResponseDTO> cambio = transaccion.execute(estado -> {
+            Reserva reserva = obtener(id);
+            boolean estabaReservada = reserva.getEstado() == EstadoReserva.RESERVADA;
+            reserva.setEstado(EstadoReserva.LIBERADA);
+            ReservaResponseDTO respuesta = reservaMapper.toResponse(reservaRepository.save(reserva));
+            return new Cambio<>(respuesta, reserva.getEventoId(),
+                    estabaReservada ? diasVigentes(reserva.getEventoId()) : null);
+        });
+        cambio.respuesta().setAsistenciaActualizada(avisarAsistencia(cambio, authorization));
+        return cambio.respuesta();
     }
 
     /**
      * PATCH /evento/{eventoId}/liberar: se cancelo un evento de varios dias y se liberan todas sus reservas.
      * Devuelve todas las reservas del evento, ya LIBERADA. 404 si el evento no tiene reservas.
+     * Si alguna estaba RESERVADA, se avisa a ms-asistencia (normalmente con "vigentes": []).
      */
-    @Transactional
-    public List<ReservaResponseDTO> liberarPorEvento(Long eventoId) {
-        List<Reserva> reservas = reservaRepository.findByEventoIdOrderByFechaAscHoraInicioAsc(eventoId);
-        if (reservas.isEmpty()) {
-            throw new RecursoNoEncontradoException("El evento " + eventoId + " no tiene reservas");
+    public List<ReservaResponseDTO> liberarPorEvento(Long eventoId, String authorization) {
+        Cambio<List<ReservaResponseDTO>> cambio = transaccion.execute(estado -> {
+            List<Reserva> reservas = reservaRepository.findByEventoIdOrderByFechaAscHoraInicioAsc(eventoId);
+            if (reservas.isEmpty()) {
+                throw new RecursoNoEncontradoException("El evento " + eventoId + " no tiene reservas");
+            }
+            boolean habiaReservadas = reservas.stream().anyMatch(r -> r.getEstado() == EstadoReserva.RESERVADA);
+            reservas.forEach(r -> r.setEstado(EstadoReserva.LIBERADA));
+            List<ReservaResponseDTO> respuesta = reservaRepository.saveAll(reservas).stream()
+                    .map(reservaMapper::toResponse).toList();
+            return new Cambio<>(respuesta, eventoId, habiaReservadas ? diasVigentes(eventoId) : null);
+        });
+        Boolean avisado = avisarAsistencia(cambio, authorization);
+        cambio.respuesta().forEach(r -> r.setAsistenciaActualizada(avisado));
+        return cambio.respuesta();
+    }
+
+    /**
+     * Lo que sale de la transaccion de liberar o mover: la respuesta y, si hay que avisar a ms-asistencia,
+     * los dias vigentes del evento (dias = null significa que no cambio nada y no se avisa).
+     */
+    private record Cambio<T>(T respuesta, Long eventoId, AsistenciaDiasRequestDTO dias) {
+    }
+
+    /** Dias que el evento todavia tiene RESERVADA (sin repetir y en orden). */
+    private AsistenciaDiasRequestDTO diasVigentes(Long eventoId) {
+        return AsistenciaDiasRequestDTO.de(reservaRepository
+                .findByEventoIdAndEstadoOrderByFechaAsc(eventoId, EstadoReserva.RESERVADA).stream()
+                .map(Reserva::getFecha).toList());
+    }
+
+    /** null si no hay que avisar (no cambio nada o ASISTENCIA_AVISAR=false); true/false si se aviso. */
+    private Boolean avisarAsistencia(Cambio<?> cambio, String authorization) {
+        if (cambio.dias() == null) {
+            return null;
         }
-        reservas.forEach(r -> r.setEstado(EstadoReserva.LIBERADA));
-        return reservaRepository.saveAll(reservas).stream().map(reservaMapper::toResponse).toList();
+        return asistenciaClient.actualizarDias(cambio.eventoId(), cambio.dias(), authorization);
     }
 
     private Reserva obtener(Long id) {
