@@ -108,6 +108,27 @@ Con el servicio corriendo, abre **http://localhost:8086/swagger-ui.html**: ahí 
 - **Unitarias:** `mvnw test`. Incluye la **regla de traslape y el margen de preparación** con la tabla de la sección 9 del contrato, usando la consulta real sobre una base H2 en memoria (solo existe durante la prueba, no toca MySQL), y el aviso a ms-asistencia (service y cliente con un ms-asistencia falso).
 - **Postman:** `postman/EventoITCH - ms-agenda.postman_collection.json`. Impórtala, escribe la contraseña del ADMIN en la variable `password` (columna *Current value*) y corre la colección completa con **Run collection**.
 
+## Despliegue en la nube
+
+Contrato: **Docker en Render** con **MySQL de Aiven**.
+
+1. En Render: New › Web Service › repositorio `eventoitch-ms-agenda` (rama `main`). Render detecta el `Dockerfile` (compila con Maven y Java 21 sin correr pruebas).
+2. Health Check Path: `/actuator/health`. El plan gratis se duerme a los 15 min sin uso y tarda cerca de 1 min en despertar.
+3. Base: el servicio MySQL de Aiven (`eventoitch-mysql`); armar `DB_URL` con host y puerto de Aiven y la base `db_agenda` (Aiven exige SSL: `sslMode=REQUIRED`).
+4. Variables propias: `AUTH_URL=https://` + la dirección de ms-autenticacion, `ESPACIOS_SERVICIO=ms-espacios` y `ASISTENCIA_SERVICIO=ms-asistencia` (como se registren en el Eureka de la nube).
+Variables comunes (además de las de la tabla de arriba):
+
+| Variable | Valor en la nube |
+| --- | --- |
+| `DB_URL` | `jdbc:mysql://HOST:PUERTO/BASE?sslMode=REQUIRED&serverTimezone=America/Mexico_City` (los datos los da el proveedor de la base) |
+| `JWT_SECRET` | La misma llave de todo el equipo (nunca en el código) |
+| `EUREKA_ENABLED` / `EUREKA_URL` | `true` / `https://EUREKA-DEL-EQUIPO/eureka` |
+| `EUREKA_PREFER_IP` / `EUREKA_HTTP` / `EUREKA_HTTPS` | `false` / `false` / `true` (se registra con su nombre público y https:443) |
+| `EUREKA_HOSTNAME` | El nombre público del servicio, sin `https://` (ej. `ms-agenda.onrender.com`) |
+| `CORS_ORIGENES` | La URL del front en Vercel (ej. `https://eventoitch.vercel.app`) |
+
+`PORT` lo pone el proveedor solo. Las pruebas no se corren al construir en la nube (`-DskipTests`): necesitan la base y ya corren en GitHub Actions.
+
 ## URL pública
 
 Pendiente (Render).
