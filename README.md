@@ -110,25 +110,30 @@ Con el servicio corriendo, abre **http://localhost:8086/swagger-ui.html**: ahí 
 
 ## Despliegue en la nube
 
-Contrato: **Docker en Render** con **MySQL de Aiven**.
+**Docker en Render** (plan gratis) con **TiDB Cloud Starter** (gratis, compatible con MySQL, AWS us-east-1). Se usó TiDB en lugar de Aiven (17-nov-2026); el código no cambió.
 
 1. En Render: New › Web Service › repositorio `eventoitch-ms-agenda` (rama `main`). Render detecta el `Dockerfile` (compila con Maven y Java 21 sin correr pruebas).
 2. Health Check Path: `/actuator/health`. El plan gratis se duerme a los 15 min sin uso y tarda cerca de 1 min en despertar.
-3. Base: el servicio MySQL de Aiven (`eventoitch-mysql`); armar `DB_URL` con host y puerto de Aiven y la base `db_agenda` (Aiven exige SSL: `sslMode=REQUIRED`).
-4. Variables propias: `AUTH_URL=https://` + la dirección de ms-autenticacion, `ESPACIOS_SERVICIO=ms-espacios` y `ASISTENCIA_SERVICIO=ms-asistencia` (como se registren en el Eureka de la nube).
+3. Base: en TiDB Cloud, Create Resource › Starter (límite de gasto $0) › Connect › Generate Password. No se usa la base `sys`: `createDatabaseIfNotExist=true` crea `db_agenda` sola. TiDB exige conexión cifrada y soporta el `SELECT ... FOR UPDATE` que evita dobles reservas.
+4. Mientras ms-espacios y ms-asistencia no estén en la nube: `ESPACIOS_VALIDAR=false` y `ASISTENCIA_AVISAR=false` (con `true` cada reserva respondería 503). Cuando suban, se cambian a `true`.
+
 Variables comunes (además de las de la tabla de arriba):
 
 | Variable | Valor en la nube |
 | --- | --- |
-| `DB_URL` | `jdbc:mysql://HOST:PUERTO/BASE?sslMode=REQUIRED&serverTimezone=America/Mexico_City` (los datos los da el proveedor de la base) |
+| `DB_URL` | `jdbc:mysql://gateway01.us-east-1.prod.aws.tidbcloud.com:4000/db_agenda?sslMode=VERIFY_IDENTITY&createDatabaseIfNotExist=true&serverTimezone=America/Mexico_City` |
+| `DB_USERNAME` / `DB_PASSWORD` | Los de la pantalla Connect de TiDB (el usuario termina en `.root`) |
 | `JWT_SECRET` | La misma llave de todo el equipo (nunca en el código) |
-| `EUREKA_ENABLED` / `EUREKA_URL` | `true` / `https://EUREKA-DEL-EQUIPO/eureka` |
+| `AUTH_URL` | `https://app-da385a8b-7643-44a4-bbcd-17e19d0061f3.cleverapps.io` |
+| `EUREKA_ENABLED` / `EUREKA_URL` | `true` / `https://eventoitch-eureka.onrender.com/eureka` |
 | `EUREKA_PREFER_IP` / `EUREKA_HTTP` / `EUREKA_HTTPS` | `false` / `false` / `true` (se registra con su nombre público y https:443) |
-| `EUREKA_HOSTNAME` | El nombre público del servicio, sin `https://` (ej. `ms-agenda.onrender.com`) |
-| `CORS_ORIGENES` | La URL del front en Vercel (ej. `https://eventoitch.vercel.app`) |
+| `EUREKA_HOSTNAME` | `eventoitch-ms-agenda.onrender.com` |
+| `CORS_ORIGENES` | `http://localhost:5173,https://eventoitch-front.vercel.app` |
 
 `PORT` lo pone el proveedor solo. Las pruebas no se corren al construir en la nube (`-DskipTests`): necesitan la base y ya corren en GitHub Actions.
 
+**Apagar y prender:** no hace falta; Render y TiDB son gratis y Render lo duerme solo. Para despertarlo antes de una prueba, abrir `/actuator/health` y esperar cerca de 1 min.
+
 ## URL pública
 
-Pendiente (Render).
+https://eventoitch-ms-agenda.onrender.com (salud: `/actuator/health`)
