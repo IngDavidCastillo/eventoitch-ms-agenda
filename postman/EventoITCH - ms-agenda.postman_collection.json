@@ -289,7 +289,53 @@
           ]
         },
         {
-          "name": "Empieza justo al terminar 12:00-14:00 → 201",
+          "name": "Pegada al terminar 12:00-14:00 → 409 (margen de 30 min)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{agenda}}/api/v1/reservas",
+            "description": "Entre reservas del mismo espacio se dejan 30 min para preparar la sala: la 10:00-12:00 obliga a empezar desde las 12:30.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventoId\": 103,\n  \"espacioId\": {{espacioId}},\n  \"fecha\": \"{{fecha}}\",\n  \"horaInicio\": \"12:00\",\n  \"horaFin\": \"14:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"Error CONFLICTO\", () => pm.expect(pm.response.json().error).to.eql(\"CONFLICTO\"));",
+                  "pm.test(\"Explica el margen de preparacion\", () => pm.expect(pm.response.json().message).to.include(\"12:30\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Deja los 30 min de preparación 12:30-14:30 → 201",
           "request": {
             "method": "POST",
             "header": [
@@ -312,7 +358,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"eventoId\": 103,\n  \"espacioId\": {{espacioId}},\n  \"fecha\": \"{{fecha}}\",\n  \"horaInicio\": \"12:00\",\n  \"horaFin\": \"14:00\"\n}",
+              "raw": "{\n  \"eventoId\": 103,\n  \"espacioId\": {{espacioId}},\n  \"fecha\": \"{{fecha}}\",\n  \"horaInicio\": \"12:30\",\n  \"horaFin\": \"14:30\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -622,11 +668,11 @@
           ]
         },
         {
-          "name": "Disponibilidad 14:00-15:00 (libre)",
+          "name": "Disponibilidad 15:00-16:00 (libre)",
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{agenda}}/api/v1/reservas/disponibilidad?espacioId={{espacioId}}&fecha={{fecha}}&horaInicio=14:00&horaFin=15:00",
+            "url": "{{agenda}}/api/v1/reservas/disponibilidad?espacioId={{espacioId}}&fecha={{fecha}}&horaInicio=15:00&horaFin=16:00",
             "description": "",
             "auth": {
               "type": "bearer",
