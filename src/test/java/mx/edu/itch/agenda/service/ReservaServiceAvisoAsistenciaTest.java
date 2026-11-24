@@ -140,6 +140,42 @@ class ReservaServiceAvisoAsistenciaTest {
     }
 
     @Test
+    void cancelarElEventoNoLiberaLosDiasQueYaPasaron() {
+        // Evento de 3 dias: ayer ya se llevo a cabo, los otros dos faltan
+        Reserva ayer = reserva(1, LocalDate.now().minusDays(1), EstadoReserva.RESERVADA);
+        Reserva d2 = reserva(2, DIA1, EstadoReserva.RESERVADA);
+        Reserva d3 = reserva(3, DIA2, EstadoReserva.RESERVADA);
+        when(reservaRepository.findByEventoIdOrderByFechaAscHoraInicioAsc(4L)).thenReturn(List.of(ayer, d2, d3));
+        when(reservaRepository.findByEventoIdAndEstadoOrderByFechaAsc(4L, EstadoReserva.RESERVADA)).thenReturn(List.of(ayer));
+        when(asistenciaClient.actualizarDias(eq(4L), any(), eq(TOKEN))).thenReturn(true);
+
+        List<ReservaResponseDTO> respuesta = service.liberarPorEvento(4L, TOKEN);
+
+        verify(reservaRepository).saveAll(List.of(d2, d3));
+        assertThat(ayer.getEstado()).isEqualTo(EstadoReserva.RESERVADA);
+        assertThat(respuesta).extracting(ReservaResponseDTO::getEstado)
+                .containsExactly(EstadoReserva.RESERVADA, EstadoReserva.LIBERADA, EstadoReserva.LIBERADA);
+        ArgumentCaptor<AsistenciaDiasRequestDTO> dias = ArgumentCaptor.forClass(AsistenciaDiasRequestDTO.class);
+        verify(asistenciaClient).actualizarDias(eq(4L), dias.capture(), eq(TOKEN));
+        assertThat(dias.getValue().vigentes()).containsExactly(ayer.getFecha().toString());
+    }
+
+    @Test
+    void siTodoElEventoYaPasoNoSeLiberaNadaNiSeAvisa() {
+        Reserva ayer = reserva(1, LocalDate.now().minusDays(1), EstadoReserva.RESERVADA);
+        when(reservaRepository.findByEventoIdOrderByFechaAscHoraInicioAsc(4L)).thenReturn(List.of(ayer));
+
+        List<ReservaResponseDTO> respuesta = service.liberarPorEvento(4L, TOKEN);
+
+        verify(reservaRepository, never()).saveAll(any());
+        verify(asistenciaClient, never()).actualizarDias(anyLong(), any(), any());
+        assertThat(respuesta).singleElement().satisfies(r -> {
+            assertThat(r.getEstado()).isEqualTo(EstadoReserva.RESERVADA);
+            assertThat(r.getAsistenciaActualizada()).isNull();
+        });
+    }
+
+    @Test
     void moverDeFechaAvisaConLosDiasNuevos() {
         Reserva dia1 = reserva(1, DIA1, EstadoReserva.RESERVADA);
         LocalDate nuevaFecha = DIA1.plusDays(7);
