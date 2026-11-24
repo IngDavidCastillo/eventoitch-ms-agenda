@@ -1,6 +1,7 @@
 package mx.edu.itch.agenda.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -30,6 +31,7 @@ import mx.edu.itch.agenda.dto.ReservaRequestDTO;
 import mx.edu.itch.agenda.dto.ReservaResponseDTO;
 import mx.edu.itch.agenda.entity.EstadoReserva;
 import mx.edu.itch.agenda.entity.Reserva;
+import mx.edu.itch.agenda.exception.ConflictoException;
 import mx.edu.itch.agenda.mapper.ReservaMapper;
 import mx.edu.itch.agenda.repository.ReservaRepository;
 
@@ -92,6 +94,28 @@ class ReservaServiceAvisoAsistenciaTest {
         assertThat(dias.getValue().vigentes()).containsExactly(DIA1.toString(), DIA3.toString());
         assertThat(respuesta.getEstado()).isEqualTo(EstadoReserva.LIBERADA);
         assertThat(respuesta.getAsistenciaActualizada()).isTrue();
+    }
+
+    @Test
+    void unaReservaQueYaSeLlevoACaboNoSeLibera() {
+        Reserva ayer = reserva(2, LocalDate.now().minusDays(1), EstadoReserva.RESERVADA);
+        when(reservaRepository.findById(2L)).thenReturn(Optional.of(ayer));
+
+        assertThatThrownBy(() -> service.liberar(2L, TOKEN))
+                .isInstanceOf(ConflictoException.class)
+                .hasMessageContaining("ya se llevo a cabo");
+        assertThat(ayer.getEstado()).isEqualTo(EstadoReserva.RESERVADA);
+        verify(reservaRepository, never()).save(any());
+        verify(asistenciaClient, never()).actualizarDias(anyLong(), any(), any());
+    }
+
+    @Test
+    void laRespuestaDiceSiYaConcluyo() {
+        ReservaMapper mapper = new ReservaMapper();
+        assertThat(mapper.toResponse(reserva(1, LocalDate.now().minusDays(1), EstadoReserva.RESERVADA)).isConcluida()).isTrue();
+        assertThat(mapper.toResponse(reserva(1, DIA1, EstadoReserva.RESERVADA)).isConcluida()).isFalse();
+        // Una liberada no "se llevo a cabo", aunque su fecha ya haya pasado
+        assertThat(mapper.toResponse(reserva(1, LocalDate.now().minusDays(1), EstadoReserva.LIBERADA)).isConcluida()).isFalse();
     }
 
     @Test

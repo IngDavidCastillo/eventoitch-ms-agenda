@@ -221,10 +221,17 @@ public class ReservaService {
     /**
      * PATCH /liberar: el evento se cancelo y el horario queda libre. La fila no se borra.
      * Si ya estaba LIBERADA responde igual (asi ms-eventos puede reintentar sin error) y no se avisa otra vez.
+     * Una reserva que ya se llevo a cabo (RESERVADA con horaFin pasada) no se libera: 409. Si se liberara,
+     * ms-asistencia dejaria de contar ese dia y bajaria el % de asistencia de quienes si fueron.
      */
     public ReservaResponseDTO liberar(Long id, String authorization) {
         Cambio<ReservaResponseDTO> cambio = transaccion.execute(estado -> {
             Reserva reserva = obtener(id);
+            if (ReservaMapper.yaConcluyo(reserva)) {
+                throw new ConflictoException("La reserva " + id + " ya se llevo a cabo (" + reserva.getFecha() + " de "
+                        + reserva.getHoraInicio().format(HORA) + " a " + reserva.getHoraFin().format(HORA)
+                        + "); ya no se puede liberar");
+            }
             boolean estabaReservada = reserva.getEstado() == EstadoReserva.RESERVADA;
             reserva.setEstado(EstadoReserva.LIBERADA);
             ReservaResponseDTO respuesta = reservaMapper.toResponse(reservaRepository.save(reserva));

@@ -66,7 +66,7 @@ docker run -p 8086:8086 -e DB_URL=... -e DB_USERNAME=... -e DB_PASSWORD=... -e J
 | GET | `/api/v1/reservas/evento/{eventoId}` | Autenticado | 200 + lista (vacía si no tiene) |
 | GET | `/api/v1/reservas/espacio/{espacioId}?fecha=` | Autenticado | 200 + reservas RESERVADA del día |
 | PUT | `/api/v1/reservas/{id}` | ORGANIZADOR, ADMINISTRADOR | 200 (+ `asistenciaActualizada` si cambió la fecha); 400; 404; 409 (traslape o reserva LIBERADA) |
-| PATCH | `/api/v1/reservas/{id}/liberar` | ORGANIZADOR, ADMINISTRADOR | 200 + `asistenciaActualizada` (si ya estaba LIBERADA, también 200) |
+| PATCH | `/api/v1/reservas/{id}/liberar` | ORGANIZADOR, ADMINISTRADOR | 200 + `asistenciaActualizada` (si ya estaba LIBERADA, también 200); 409 si ya se llevó a cabo (`concluida: true`) |
 | PATCH | `/api/v1/reservas/evento/{eventoId}/liberar` | ORGANIZADOR, ADMINISTRADOR | 200 + lista (cada una con `asistenciaActualizada`), o 404 si el evento no tiene reservas. Solo libera las que **no han empezado**; las que ya pasaron o están en curso se quedan `RESERVADA` (sí se llevaron a cabo) |
 
 Ejemplo de reserva:
