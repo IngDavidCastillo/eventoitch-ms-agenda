@@ -2,11 +2,11 @@
   "info": {
     "name": "EventoITCH - ms-agenda",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Pruebas de ms-agenda (puerto 8086). Antes: arranca ms-usuarios, ms-autenticacion y ms-agenda. Si ms-espacios no está corriendo, pon espacios.validar=false en application-local.properties de ms-agenda.\n\nCorre la carpeta completa con Run collection, en orden: el login guarda el token y las reservas guardan sus ids.\n\nLa contraseña del ADMIN NO va en este archivo (se sube a GitHub): escríbela en la pestaña Variables de la colección, columna Current value, en la variable password."
+    "description": "Pruebas de ms-agenda (puerto 8086). Antes: arranca ms-usuarios, ms-autenticacion y ms-agenda (y ms-espacios si espacios.validar=true).\n\nCorre la coleccion completa con Run collection, en orden: el login guarda el token y las reservas guardan sus ids.\n\nVariables (pestana Variables, escribe en la columna Current value, que no se sube a GitHub):\n- usuario y password: cuenta ADMINISTRADOR u ORGANIZADOR (por defecto ADMIN). En local puedes usar la de \"Cuentas de prueba LOCAL.txt\". Si la cuenta tiene 2FA activo el login responde 202: usa una sin 2FA o deja DOS_PASOS_OBLIGATORIO vacio en local.\n- espacioA y espacioB: ids de dos espacios REALES y DISPONIBLES de ms-espacios (obligatorio con espacios.validar=true). Vacios = ids al azar, que solo sirven con espacios.validar=false.\n- La fecha de prueba se elige al azar entre 20 y 200 dias adelante, para no chocar con corridas anteriores.\n- reservaConcluidaId (opcional): id de una reserva que ya paso, para el 409 de la carpeta 6. Vacio = se busca sola en \"mis reservas\" de la ultima semana; si no hay, esa prueba se salta."
   },
   "item": [
     {
-      "name": "0. Login ADMIN (guarda el token)",
+      "name": "0. Login (guarda el token)",
       "request": {
         "method": "POST",
         "header": [
@@ -22,7 +22,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"username\": \"ADMIN\",\n  \"password\": \"{{password}}\"\n}",
+          "raw": "{\n  \"username\": \"{{usuario}}\",\n  \"password\": \"{{password}}\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -36,12 +36,17 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "// Fecha de prueba: dentro de 7 dias, y un espacio al azar para no chocar con pruebas anteriores",
-              "const d = new Date(); d.setDate(d.getDate() + 7);",
-              "pm.collectionVariables.set('fecha', d.toISOString().substring(0, 10));",
+              "// Fecha al azar entre 20 y 200 dias adelante, para no chocar con corridas anteriores",
+              "const d = new Date(); d.setDate(d.getDate() + 20 + Math.floor(Math.random() * 180));",
+              "pm.collectionVariables.set(\"fecha\", d.toISOString().substring(0, 10));",
+              "// Espacios reales (espacioA, espacioB) o, si estan vacios, ids al azar (solo con espacios.validar=false)",
+              "const a = pm.collectionVariables.get(\"espacioA\"), b = pm.collectionVariables.get(\"espacioB\");",
               "const esp = 1000 + Math.floor(Math.random() * 90000);",
-              "pm.collectionVariables.set('espacioId', esp);",
-              "pm.collectionVariables.set('espacioId2', esp + 1);"
+              "pm.collectionVariables.set(\"espacioId\", a || esp);",
+              "pm.collectionVariables.set(\"espacioId2\", b || esp + 1);",
+              "// Desde hace 7 dias, para buscar reservas que ya pasaron (carpeta 6)",
+              "const h = new Date(); h.setDate(h.getDate() - 7);",
+              "pm.collectionVariables.set(\"desde\", h.toISOString().substring(0, 10));"
             ]
           }
         },
@@ -50,9 +55,12 @@
           "script": {
             "type": "text/javascript",
             "exec": [
+              "if (pm.response.code === 202) { pm.test(\"La cuenta pide 2FA o cambio de contrasena: usa otra (ver descripcion)\", () => pm.expect.fail(pm.response.json().message)); return; }",
               "pm.test(\"Responde 200\", () => pm.response.to.have.status(200));",
-              "pm.collectionVariables.set(\"token\", pm.response.json().token);",
-              "pm.test(\"Trae token\", () => pm.expect(pm.response.json().token).to.be.a(\"string\"));"
+              "const r = pm.response.json();",
+              "pm.collectionVariables.set(\"token\", r.token);",
+              "pm.test(\"Trae token\", () => pm.expect(r.token).to.be.a(\"string\"));",
+              "pm.test(\"Rol que puede reservar\", () => pm.expect([\"ADMINISTRADOR\", \"ORGANIZADOR\"]).to.include(r.rol));"
             ]
           }
         }
@@ -722,7 +730,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Responde 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"Responde 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Trae concluida=false (es una reserva futura)\", () => pm.expect(pm.response.json().concluida).to.eql(false));"
                 ]
               }
             }
@@ -1085,6 +1094,178 @@
           ]
         }
       ]
+    },
+    {
+      "name": "6. Reserva concluida (24-nov-2026)",
+      "description": "Una reserva RESERVADA cuya horaFin ya paso (hora de Mexico) responde concluida: true y no se puede liberar (409), para que ms-asistencia siga contando ese dia. Al cancelar todo un evento solo se liberan las reservas que no han empezado.",
+      "item": [
+        {
+          "name": "Mis reservas de la ultima semana: todas traen concluida",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{agenda}}/api/v1/reservas/mias?desde={{desde}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 200\", () => pm.response.to.have.status(200));",
+                  "const lista = pm.response.json();",
+                  "pm.test(\"Cada reserva trae concluida (true/false)\", () => lista.forEach((r) => pm.expect(r.concluida).to.be.a(\"boolean\")));",
+                  "pm.test(\"Una LIBERADA nunca esta concluida\", () => lista.filter((r) => r.estado === \"LIBERADA\").forEach((r) => pm.expect(r.concluida).to.eql(false)));",
+                  "if (!pm.collectionVariables.get(\"reservaConcluidaId\")) {",
+                  "  const pasada = lista.find((r) => r.concluida);",
+                  "  pm.collectionVariables.set(\"reservaConcluidaId\", pasada ? pasada.id : \"\");",
+                  "  console.log(pasada ? \"Reserva concluida encontrada: \" + pasada.id : \"Esta cuenta no tiene reservas que ya pasaron: las 2 siguientes pruebas se saltan\");",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Liberar una reserva que ya paso -> 409",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": "{{agenda}}/api/v1/reservas/{{reservaConcluidaId}}/liberar",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"reservaConcluidaId\")) pm.execution.skipRequest();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"Dice que ya se llevo a cabo\", () => pm.expect(pm.response.json().message).to.include(\"ya se llevo a cabo\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sigue RESERVADA y con concluida=true",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{agenda}}/api/v1/reservas/{{reservaConcluidaId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"reservaConcluidaId\")) pm.execution.skipRequest();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"No se libero\", () => pm.expect(pm.response.json().estado).to.eql(\"RESERVADA\"));",
+                  "pm.test(\"concluida = true\", () => pm.expect(pm.response.json().concluida).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cancelar todo un evento futuro de 3 dias -> todas LIBERADA",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": "{{agenda}}/api/v1/reservas/evento/{{eventoVariosDias}}/liberar",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Antes crea un evento de 3 dias en el futuro, en el espacio de prueba, de 16:00 a 17:00",
+                  "const evento = 900000 + Math.floor(Math.random() * 99999);",
+                  "pm.collectionVariables.set(\"eventoVariosDias\", evento);",
+                  "const f = new Date(pm.collectionVariables.get(\"fecha\")); f.setDate(f.getDate() + 3);",
+                  "const ini = f.toISOString().substring(0, 10); f.setDate(f.getDate() + 2); const fin = f.toISOString().substring(0, 10);",
+                  "pm.sendRequest({",
+                  "  url: pm.collectionVariables.get(\"agenda\") + \"/api/v1/reservas/varios-dias\", method: \"POST\",",
+                  "  header: { \"Content-Type\": \"application/json\", Authorization: \"Bearer \" + pm.collectionVariables.get(\"token\") },",
+                  "  body: { mode: \"raw\", raw: JSON.stringify({ eventoId: evento, espacioId: Number(pm.collectionVariables.get(\"espacioId\")), fechaInicio: ini, fechaFin: fin, horaInicio: \"16:00\", horaFin: \"17:00\" }) },",
+                  "}, (err, res) => { if (err || res.code !== 201) console.log(\"No se pudo crear el evento de 3 dias:\", err || res.text()); });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 200\", () => pm.response.to.have.status(200));",
+                  "const lista = pm.response.json();",
+                  "pm.test(\"Las 3 reservas (aun no empiezan) quedan LIBERADA\", () => { pm.expect(lista).to.have.length(3); lista.forEach((r) => pm.expect(r.estado).to.eql(\"LIBERADA\")); });",
+                  "pm.test(\"Ninguna concluida\", () => lista.forEach((r) => pm.expect(r.concluida).to.eql(false)));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ],
   "variable": [
@@ -1122,6 +1303,30 @@
     },
     {
       "key": "reservaId2",
+      "value": ""
+    },
+    {
+      "key": "usuario",
+      "value": "ADMIN"
+    },
+    {
+      "key": "espacioA",
+      "value": ""
+    },
+    {
+      "key": "espacioB",
+      "value": ""
+    },
+    {
+      "key": "reservaConcluidaId",
+      "value": ""
+    },
+    {
+      "key": "desde",
+      "value": ""
+    },
+    {
+      "key": "eventoVariosDias",
       "value": ""
     }
   ]

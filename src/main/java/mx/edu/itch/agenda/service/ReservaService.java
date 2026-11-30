@@ -1,6 +1,7 @@
 package mx.edu.itch.agenda.service;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -220,10 +221,17 @@ public class ReservaService {
     /**
      * PATCH /liberar: el evento se cancelo y el horario queda libre. La fila no se borra.
      * Si ya estaba LIBERADA responde igual (asi ms-eventos puede reintentar sin error) y no se avisa otra vez.
+     * Una reserva que ya se llevo a cabo (RESERVADA con horaFin pasada) no se libera: 409. Si se liberara,
+     * ms-asistencia dejaria de contar ese dia y bajaria el % de asistencia de quienes si fueron.
      */
     public ReservaResponseDTO liberar(Long id, String authorization) {
         Cambio<ReservaResponseDTO> cambio = transaccion.execute(estado -> {
             Reserva reserva = obtener(id);
+            if (ReservaMapper.yaConcluyo(reserva)) {
+                throw new ConflictoException("La reserva " + id + " ya se llevo a cabo (" + reserva.getFecha() + " de "
+                        + reserva.getHoraInicio().format(HORA) + " a " + reserva.getHoraFin().format(HORA)
+                        + "); ya no se puede liberar");
+            }
             boolean estabaReservada = reserva.getEstado() == EstadoReserva.RESERVADA;
             reserva.setEstado(EstadoReserva.LIBERADA);
             ReservaResponseDTO respuesta = reservaMapper.toResponse(reservaRepository.save(reserva));
@@ -235,9 +243,11 @@ public class ReservaService {
     }
 
     /**
-     * PATCH /evento/{eventoId}/liberar: se cancelo un evento de varios dias y se liberan todas sus reservas.
-     * Devuelve todas las reservas del evento, ya LIBERADA. 404 si el evento no tiene reservas.
-     * Si alguna estaba RESERVADA, se avisa a ms-asistencia (normalmente con "vigentes": []).
+     * PATCH /evento/{eventoId}/liberar: se cancelo un evento de varios dias y se liberan sus reservas que
+     * TODAVIA NO EMPIEZAN. Las que ya pasaron o estan en curso se quedan RESERVADA: ese dia si se llevo a cabo
+     * (pudo haber asistencia), asi ms-asistencia lo sigue contando en "vigentes".
+     * Devuelve todas las reservas del evento. 404 si el evento no tiene reservas.
+     * Si se libero alguna, se avisa a ms-asistencia con los dias que quedan.
      */
     public List<ReservaResponseDTO> liberarPorEvento(Long eventoId, String authorization) {
         Cambio<List<ReservaResponseDTO>> cambio = transaccion.execute(estado -> {
@@ -245,11 +255,17 @@ public class ReservaService {
             if (reservas.isEmpty()) {
                 throw new RecursoNoEncontradoException("El evento " + eventoId + " no tiene reservas");
             }
-            boolean habiaReservadas = reservas.stream().anyMatch(r -> r.getEstado() == EstadoReserva.RESERVADA);
-            reservas.forEach(r -> r.setEstado(EstadoReserva.LIBERADA));
-            List<ReservaResponseDTO> respuesta = reservaRepository.saveAll(reservas).stream()
-                    .map(reservaMapper::toResponse).toList();
-            return new Cambio<>(respuesta, eventoId, habiaReservadas ? diasVigentes(eventoId) : null);
+            LocalDateTime ahora = LocalDateTime.now(ZONA);
+            List<Reserva> aLiberar = reservas.stream()
+                    .filter(r -> r.getEstado() == EstadoReserva.RESERVADA)
+                    .filter(r -> r.getFecha().atTime(r.getHoraInicio()).isAfter(ahora))
+                    .toList();
+            aLiberar.forEach(r -> r.setEstado(EstadoReserva.LIBERADA));
+            if (!aLiberar.isEmpty()) {
+                reservaRepository.saveAll(aLiberar);
+            }
+            List<ReservaResponseDTO> respuesta = reservas.stream().map(reservaMapper::toResponse).toList();
+            return new Cambio<>(respuesta, eventoId, aLiberar.isEmpty() ? null : diasVigentes(eventoId));
         });
         Boolean avisado = avisarAsistencia(cambio, authorization);
         cambio.respuesta().forEach(r -> r.setAsistenciaActualizada(avisado));
