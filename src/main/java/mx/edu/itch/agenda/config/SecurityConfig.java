@@ -54,6 +54,9 @@ public class SecurityConfig {
                 // Swagger (documentacion de la API): publico; se apaga con SWAGGER_HABILITADO=false
                 .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs", "/v3/api-docs/**").permitAll()
                 .requestMatchers("/actuator/health", "/actuator/health/**", "/error").permitAll()
+                // Reservas de un evento: publico, porque ms-eventos lo pide para la lista de "Proximos eventos"
+                // de la pagina de inicio (sin login). Sin token no se manda quien hizo la reserva.
+                .requestMatchers(HttpMethod.GET, "/api/v1/reservas/evento/*").permitAll()
                 // Reservar, reprogramar y liberar: ORGANIZADOR o ADMINISTRADOR (lo llama ms-eventos)
                 .requestMatchers(HttpMethod.POST, "/api/v1/reservas", "/api/v1/reservas/varios-dias")
                     .hasAnyRole(ORGANIZADOR, ADMIN)
