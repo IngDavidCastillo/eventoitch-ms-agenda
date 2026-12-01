@@ -5,11 +5,9 @@ import java.time.LocalTime;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
-import jakarta.persistence.LockModeType;
 import mx.edu.itch.agenda.entity.EstadoReserva;
 import mx.edu.itch.agenda.entity.Reserva;
 
@@ -41,9 +39,11 @@ public interface ReservaRepository extends JpaRepository<Reserva, Long> {
      * SELECT ... FOR UPDATE de todas las reservas de ese espacio y fecha.
      * Si dos peticiones quieren reservar el mismo espacio el mismo dia al mismo tiempo,
      * la segunda espera a que la primera termine su transaccion, y asi no se cuela una doble reserva.
+     * Va como SQL directo con FOR UPDATE simple: con @Lock, Hibernate escribe "FOR UPDATE OF r1_0",
+     * y TiDB (la base de la nube) lee r1_0 como tabla y truena con "Table 'db_agenda.r1_0' doesn't exist".
      */
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT r FROM Reserva r WHERE r.espacioId = :espacioId AND r.fecha = :fecha")
+    @Query(value = "SELECT * FROM reservas WHERE espacio_id = :espacioId AND fecha = :fecha FOR UPDATE",
+            nativeQuery = true)
     List<Reserva> bloquearDia(Long espacioId, LocalDate fecha);
 
     // GET /reservas/evento/{eventoId}: todas, incluidas las LIBERADA (ms-eventos lee el estado)
