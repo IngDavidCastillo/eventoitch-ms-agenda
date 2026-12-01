@@ -90,8 +90,14 @@ public class ReservaController {
 
     /** Lo usa ms-eventos al cancelar: lee id y estado de cada reserva (Escenario 4). */
     @GetMapping("/evento/{eventoId}")
-    public List<ReservaResponseDTO> buscarPorEvento(@PathVariable Long eventoId) {
-        return reservaService.buscarPorEvento(eventoId);
+    public List<ReservaResponseDTO> buscarPorEvento(@PathVariable Long eventoId,
+            @AuthenticationPrincipal UsuarioAutenticado usuario) {
+        List<ReservaResponseDTO> reservas = reservaService.buscarPorEvento(eventoId);
+        // Ruta publica: sin sesion no se dice quien hizo la reserva (dato personal)
+        if (usuario == null) {
+            reservas.forEach(r -> r.setCreadaPor(null));
+        }
+        return reservas;
     }
 
     /** Ocupacion del dia: /api/v1/reservas/espacio/9?fecha=2026-10-20 */
