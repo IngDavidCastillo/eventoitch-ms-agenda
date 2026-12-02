@@ -100,6 +100,19 @@ public class ReservaController {
         return reservas;
     }
 
+    /**
+     * Reservas de un rango en una sola peticion: /api/v1/reservas?desde=2026-12-01&hasta=2026-12-31
+     * Opcionales: espacioId (solo ese espacio) y conLiberadas=true (incluye las LIBERADA). Maximo 100 dias.
+     */
+    @GetMapping
+    public List<ReservaResponseDTO> buscarRango(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate desde,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate hasta,
+            @RequestParam(required = false) Long espacioId,
+            @RequestParam(defaultValue = "false") boolean conLiberadas) {
+        return reservaService.buscarRango(desde, hasta, espacioId, conLiberadas);
+    }
+
     /** Ocupacion del dia: /api/v1/reservas/espacio/9?fecha=2026-10-20 */
     @GetMapping("/espacio/{espacioId}")
     public List<ReservaResponseDTO> buscarOcupacion(@PathVariable Long espacioId,

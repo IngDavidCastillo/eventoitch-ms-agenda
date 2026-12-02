@@ -45,6 +45,7 @@ docker run -p 8086:8086 -e DB_URL=... -e DB_USERNAME=... -e DB_PASSWORD=... -e J
 | `JWT_SECRET` | (secreto, 32+ caracteres) | La misma llave de todo el equipo |
 | `AUTH_URL` | `http://localhost:8082` | URL de ms-autenticacion (para `/validar`) |
 | `AUTH_VALIDAR_SESION` | `true` | `false` solo revisa firma y expiración del token |
+| `AUTH_VALIDAR_CACHE_SEGUNDOS` | `30` | Segundos que se recuerda una sesión ya validada (no pregunta a ms-autenticacion en cada petición). `0` = preguntar siempre |
 | `ESPACIOS_SERVICIO` | `ms-espacios` | Nombre de ms-espacios (Roberta) en Eureka |
 | `ESPACIOS_VALIDAR` | `true` | `false` solo para probar sin ms-espacios |
 | `ASISTENCIA_SERVICIO` | `ms-asistencia` | Nombre de ms-asistencia (Andrea) en Eureka |
@@ -64,6 +65,7 @@ docker run -p 8086:8086 -e DB_URL=... -e DB_USERNAME=... -e DB_PASSWORD=... -e J
 | GET | `/api/v1/reservas/mias?desde=` | Autenticado | 200 + las reservas que hizo el usuario del token |
 | GET | `/api/v1/reservas/{id}` | Autenticado | 200 o 404 |
 | GET | `/api/v1/reservas/evento/{eventoId}` | Autenticado | 200 + lista (vacía si no tiene) |
+| GET | `/api/v1/reservas?desde=&hasta=[&espacioId=][&conLiberadas=true]` | Autenticado | 200 + reservas del rango en una sola consulta (máx. 100 días; 400 si el rango no es válido) |
 | GET | `/api/v1/reservas/espacio/{espacioId}?fecha=` | Autenticado | 200 + reservas RESERVADA del día |
 | PUT | `/api/v1/reservas/{id}` | ORGANIZADOR, ADMINISTRADOR | 200 (+ `asistenciaActualizada` si cambió la fecha); 400; 404; 409 (traslape o reserva LIBERADA) |
 | PATCH | `/api/v1/reservas/{id}/liberar` | ORGANIZADOR, ADMINISTRADOR | 200 + `asistenciaActualizada` (si ya estaba LIBERADA, también 200); 409 si ya se llevó a cabo (`concluida: true`) |
