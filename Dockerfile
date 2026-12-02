@@ -14,4 +14,7 @@ COPY --from=build /app/target/ms-agenda-*.jar app.jar
 # Render asigna PORT; en local se usa 8086
 EXPOSE 8086
 ENV TZ=America/Mexico_City
+# Arranque mas rapido (cold start): la JVM no compila todo al nivel maximo al inicio.
+# JAVA_TOOL_OPTIONS lo toma la JVM sola, sin tocar el ENTRYPOINT. No cambia el comportamiento del servicio.
+ENV JAVA_TOOL_OPTIONS="-XX:TieredStopAtLevel=1"
 ENTRYPOINT ["java", "-jar", "app.jar"]
