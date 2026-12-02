@@ -26,7 +26,9 @@ import lombok.Setter;
 @Entity
 @Table(name = "reservas", indexes = {
         @Index(name = "idx_reservas_espacio_fecha", columnList = "espacio_id, fecha"),
-        @Index(name = "idx_reservas_creada_por", columnList = "creada_por, fecha") })
+        @Index(name = "idx_reservas_creada_por", columnList = "creada_por, fecha"),
+        @Index(name = "idx_reservas_fecha", columnList = "fecha, hora_inicio"),
+        @Index(name = "idx_reservas_evento", columnList = "evento_id, fecha") })
 @Getter
 @Setter
 @NoArgsConstructor
