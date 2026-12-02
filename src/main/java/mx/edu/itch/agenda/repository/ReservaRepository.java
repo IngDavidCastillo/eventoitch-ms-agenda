@@ -55,6 +55,20 @@ public interface ReservaRepository extends JpaRepository<Reserva, Long> {
     // GET /reservas/mias?desde=: las que hizo un usuario desde una fecha (RESERVADA y LIBERADA)
     List<Reserva> findByCreadaPorAndFechaGreaterThanEqualOrderByFechaAscHoraInicioAsc(Long creadaPor, LocalDate desde);
 
+    /**
+     * GET /reservas?desde=&hasta=: todas las reservas de un rango de fechas en UNA consulta
+     * (antes el front pedia espacio por espacio y dia por dia). espacioId es opcional (null = todos)
+     * y conLiberadas decide si tambien salen las LIBERADA.
+     */
+    @Query("""
+        SELECT r FROM Reserva r
+        WHERE r.fecha BETWEEN :desde AND :hasta
+          AND (:espacioId IS NULL OR r.espacioId = :espacioId)
+          AND (:conLiberadas = TRUE OR r.estado = mx.edu.itch.agenda.entity.EstadoReserva.RESERVADA)
+        ORDER BY r.fecha, r.horaInicio
+    """)
+    List<Reserva> buscarRango(LocalDate desde, LocalDate hasta, Long espacioId, boolean conLiberadas);
+
     // GET /reservas/espacio/{espacioId}?fecha=: ocupacion del dia (solo las RESERVADA)
     List<Reserva> findByEspacioIdAndFechaAndEstadoOrderByHoraInicioAsc(Long espacioId, LocalDate fecha,
             EstadoReserva estado);

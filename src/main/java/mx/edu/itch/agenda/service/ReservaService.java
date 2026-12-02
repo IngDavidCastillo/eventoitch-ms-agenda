@@ -174,6 +174,25 @@ public class ReservaService {
                 .stream().map(reservaMapper::toResponse).toList();
     }
 
+    /** Maximo de dias que se pueden pedir de golpe en GET /reservas?desde=&hasta= (un poco mas de 3 meses). */
+    static final long MAX_DIAS_RANGO = 100;
+
+    /**
+     * GET /reservas?desde=&hasta=: las reservas de un rango en una sola consulta, ordenadas por fecha y hora.
+     * Por defecto solo las RESERVADA; con conLiberadas=true tambien las LIBERADA.
+     */
+    @Transactional(readOnly = true)
+    public List<ReservaResponseDTO> buscarRango(LocalDate desde, LocalDate hasta, Long espacioId, boolean conLiberadas) {
+        if (hasta.isBefore(desde)) {
+            throw new ValidacionException("La fecha 'hasta' no puede ser antes de 'desde'");
+        }
+        if (java.time.temporal.ChronoUnit.DAYS.between(desde, hasta) > MAX_DIAS_RANGO) {
+            throw new ValidacionException("El rango no puede ser de mas de " + MAX_DIAS_RANGO + " dias");
+        }
+        return reservaRepository.buscarRango(desde, hasta, espacioId, conLiberadas)
+                .stream().map(reservaMapper::toResponse).toList();
+    }
+
     /** Ocupacion de un espacio en un dia: solo las RESERVADA, ordenadas por hora. */
     @Transactional(readOnly = true)
     public List<ReservaResponseDTO> buscarOcupacion(Long espacioId, LocalDate fecha) {
